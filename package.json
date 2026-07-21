@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "opencode-diff-detail",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./src/server.ts"
+  },
+  "engines": {
+    "opencode": ">=1.15.0"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "bun test",
+    "test-server": "node src/test-server.ts"
+  },
+  "dependencies": {
+    "diff": "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/diff": "^8.0.0",
+    "@types/node": "^26.1.1",
+    "typescript": "^7.0.2"
+  }
+}

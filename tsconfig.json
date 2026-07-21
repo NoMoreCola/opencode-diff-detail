@@ -1,0 +1,54 @@
+{
+  // Visit https://aka.ms/tsconfig to read more about this file
+  "compilerOptions": {
+    // 不产出编译结果：opencode 用 Bun 直接加载 src/server.ts 源码，无需 dist。
+    // tsc 仅用于类型检查（noEmit）。设了 outDir 会让 tsc 校验输出布局，
+    // 而源码 paths 引入的 opencode 仓文件在项目外，会触发 TS6059/TS5011。
+    "noEmit": true,
+
+    // Environment Settings
+    // See also https://aka.ms/tsconfig/module
+    "module": "nodenext",
+    "target": "esnext",
+    // 需要 dom：源码引用的 opencode sdk 用到 HeadersInit/fetch 等 Web 类型
+    "lib": ["esnext", "dom"],
+    "types": ["node"],
+
+    // Other Outputs
+    "sourceMap": true,
+    // 关闭声明产物：源码 paths 指向 opencode 仓源码，开 declaration 会因这些外部
+    // 文件不在 rootDir 下而报 TS6059；插件由 opencode 直接加载，本就不需要 .d.ts。
+    "declaration": false,
+
+    // Stricter Typechecking Options
+    // 这两项 opencode 自己的 tsconfig 没开（它继承 @tsconfig/node22）。因为我们按源码
+    // 引用 opencode，其源码会被一并按本配置检查——开着会挑出 opencode 生成代码的刺
+    // （client.gen.ts 等）。故与 opencode 对齐关闭，代价是本项目也少这两层检查。
+    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false,
+
+    // Recommended Options
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "noUncheckedSideEffectImports": true,
+    "moduleDetection": "force",
+    "skipLibCheck": true,
+
+    // 源码依赖 opencode：直接指向相邻 opencode 仓的源码文件，不走 node_modules。
+    // git pull opencode 后类型自动跟着更新，避免 node_modules 里的版本与运行时漂移。
+    // 注意 1：这些都是编译期 `import type`，运行时不需要（opencode 加载插件时注入 client）。
+    // 注意 2：必须指到具体 .ts 文件——paths 是字面替换、按“文件/文件夹”解析，不读目标
+    //         package.json 的 exports；而这些包入口只声明在 exports 里、根目录无 index。
+    // 注意 3：这是本地开发用法（依赖相邻存在 ../opencode 源码仓），不参与分发。
+    "paths": {
+      "@opencode-ai/plugin": ["../opencode/packages/plugin/src/index.ts"],
+      "@opencode-ai/sdk": ["../opencode/packages/sdk/js/src/index.ts"],
+      "@opencode-ai/sdk/v2": ["../opencode/packages/sdk/js/src/v2/index.ts"]
+    }
+  },
+  "include": ["src"],
+  // 测试文件由 bun test 运行（自带 TS 剥离与 bun:test 类型）。tsc 只做插件源码的
+  // 类型检查，不认 bun:test，故排除，避免 npm run typecheck 因它报错。
+  "exclude": ["src/**/*.test.ts"]
+}
