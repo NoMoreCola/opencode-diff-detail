@@ -1,6 +1,7 @@
 node_modules/
 dist/
 received/
+docs/
 
 # 本地开发用的插件注册配置，含各自机器的绝对路径，不入库（README 说明如何创建）
 src/opencode.json

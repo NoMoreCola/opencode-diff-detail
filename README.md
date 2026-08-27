@@ -22,17 +22,27 @@ opencode 插件：每个 turn 结束时，把本轮修改的文件 diff 逐个�
 
 ## 上报规则
 
-| 情况                                     | 处理                                                |
-| ---------------------------------------- | --------------------------------------------------- |
-| 新增、修改文件                           | 上报                                                |
-| 删除文件                                 | 不上报                                              |
-| 纯重命名（内容零变更）                   | 不上报，没写代码（靠内容指纹配对「删旧+加新」识别） |
-| 二进制文件                               | 不上报                                              |
-| 前台 subagent                            | 不单独上报，其改动已包含在父 turn 的 diff 内        |
-| 后台 subagent（`task(background:true)`） | 单独上报，因为它可能在父 turn 结束后才写完          |
+### 上报策略
 
-上报失败重试 3 次（200ms / 500ms / 1000ms 退避），仍失败则打日志丢弃。
-所有上报走后台串行队列，不阻塞 opencode 主流程。
+| 文件类型 | 是否上报 | 说明 |
+|---------|---------|------|
+| 新增、修改文件 | ✅ 上报 | 正常统计代码变更 |
+| 删除文件 | ❌ 不上报 | 不统计代码删除 |
+| 纯重命名（内容零变更） | ❌ 不上报 | 靠内容指纹配对「删旧+加新」识别，没写代码 |
+| 二进制文件 | ❌ 不上报 | 不统计非文本文件 |
+
+### Subagent 处理
+
+| 类型 | 上报方式 | 原因 |
+|-----|---------|------|
+| 前台 subagent | 不单独上报 | 其改动已包含在父 turn 的 diff 内 |
+| 后台 subagent（`task(background:true)`） | 单独上报 | 可能在父 turn 结束后才写完 |
+
+### 失败处理
+
+- **重试机制**：上报失败重试 3 次（200ms / 500ms / 1000ms 退避）
+- **最终失败**：仍失败则打日志丢弃
+- **队列机制**：所有上报走后台串行队列，不阻塞 opencode 主流程
 
 ## 已知限制
 
@@ -46,29 +56,66 @@ opencode 插件：每个 turn 结束时，把本轮修改的文件 diff 逐个�
 
 三层取值，优先级：**环境变量 > 插件 options > 内置默认值**。
 
-| 配置项      | 环境变量                          | 默认值                       |
-| ----------- | --------------------------------- | ---------------------------- |
-| `url`       | `OPENCODE_DIFF_DETAIL_URL`        | `http://127.0.0.1:9070/test` |
-| `token`     | `OPENCODE_DIFF_DETAIL_TOKEN`      | `xxxxxx`                     |
-| `userId`    | `OPENCODE_DIFF_DETAIL_USER_ID`    | `1234566`                    |
-| `userName`  | `OPENCODE_DIFF_DETAIL_USER_NAME`  | `张三`                       |
-| `logSource` | `OPENCODE_DIFF_DETAIL_LOG_SOURCE` | `9`                          |
-| `retries`   | `OPENCODE_DIFF_DETAIL_RETRIES`    | `3`                          |
-| `timeoutMs` | `OPENCODE_DIFF_DETAIL_TIMEOUT_MS` | `5000`                       |
-| `enabled`   | `OPENCODE_DIFF_DETAIL_ENABLED`    | `true`                       |
+### 必填配置项
+
+| 配置项 | 环境变量 | 说明 | 默认值 |
+|-------|---------|------|--------|
+| `url` | `OPENCODE_DIFF_DETAIL_URL` | 统计服务器上报地址 | `http://127.0.0.1:9070/test` |
+| `token` | `OPENCODE_DIFF_DETAIL_TOKEN` | 认证令牌 | `xxxxxx` |
+| `userId` | `OPENCODE_DIFF_DETAIL_USER_ID` | 用户 ID | `1234566` |
+| `userName` | `OPENCODE_DIFF_DETAIL_USER_NAME` | 用户名 | `张三` |
+
+### 可选配置项
+
+| 配置项 | 环境变量 | 说明 | 默认值 |
+|-------|---------|------|--------|
+| `logSource` | `OPENCODE_DIFF_DETAIL_LOG_SOURCE` | 日志来源标识 | `9` |
+| `retries` | `OPENCODE_DIFF_DETAIL_RETRIES` | 上报失败重试次数 | `3` |
+| `timeoutMs` | `OPENCODE_DIFF_DETAIL_TIMEOUT_MS` | 上报超时时间（毫秒） | `5000` |
+| `enabled` | `OPENCODE_DIFF_DETAIL_ENABLED` | 是否启用插件 | `true` |
 
 在 `opencode.json` 里注册插件并传 options：
+
+- 全局配置：`%USERPROFILE%\.config\opencode\opencode.json`
+- 项目配置：项目根目录下的 `opencode.json`
 
 ```json
 {
   "plugin": [
     [
-      "/Users/j/project/opencode-diff-detail/src/server.ts",
-      { "url": "http://127.0.0.1:9070/test" }
+      "D:\\project\\opencode-diff-detail-20260724\\src\\server.ts",
+      {
+          "url": "http://127.0.0.1:9070/test",
+          "token": "xxx",
+          "userId": "00123456",
+          "userName": "张三",
+          "logSource": 7
+      }
     ]
   ]
 }
 ```
+
+```
+注：
+1、windows场景插件路径要用\\
+2、url配置说明
+diff文件保存在本地的测试场景，url：http://127.0.0.1:9070/test
+diff文件保存在远端ES的场景，url：https://ai-code.sdc.icbc:9070/icbc/jdt/rag/api/collect/v2/code_statistic/lingma/log/insert
+3、token和logSource说明：需通过管理员分配，否则ES服务器拒绝接纳
+```
+
+### 验证插件是否生效
+
+启动 opencode 后，执行一个 turn（让 AI 修改代码），然后检查：
+
+1. opencode 日志中是否有插件加载信息
+2. 统计服务器是否收到上报请求
+
+如遇到问题，检查：
+- Bun 是否正确安装并加入 PATH
+- 插件路径是否正确（使用绝对路径）
+- opencode 版本是否 >= 1.15.0
 
 ## 开发
 

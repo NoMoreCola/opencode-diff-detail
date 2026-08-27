@@ -5,12 +5,13 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./server": "./src/server.ts"
+    "./server": "./dist/opencode-diff-detail.js"
   },
   "engines": {
     "opencode": ">=1.15.0"
   },
   "scripts": {
+    "build": "bun build src/server.ts --target=node --format=esm --outfile=dist/opencode-diff-detail.js",
     "typecheck": "tsc",
     "test": "bun test",
     "test-server": "node src/test-server.ts"
@@ -19,8 +20,10 @@
     "diff": "^9.0.0"
   },
   "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
     "@types/diff": "^8.0.0",
     "@types/node": "^26.1.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "zod": "^4.4.3"
   }
 }

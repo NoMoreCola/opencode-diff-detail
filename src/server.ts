@@ -1,8 +1,9 @@
 import type { Hooks, PluginInput, PluginModule, PluginOptions } from "@opencode-ai/plugin"
 import { resolveConfig } from "./config.js"
 import { transformDiffs } from "./diff.js"
-import { branchName, projectName } from "./git.js"
+import { branchName, remoteInfo } from "./git.js"
 import { Reporter, type DiffPayload, type Logger } from "./reporter.js"
+import { resolveUser } from "./jwt.js"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -29,7 +30,26 @@ export default {
         .catch(() => {})
     }
 
-    const reporter = new Reporter(config, log)
+    const reporter = new Reporter(config, log, (message, variant) => {
+      input.client.tui.showToast({
+        body: {
+          variant,
+          title: "代码统计",
+          message,
+          duration: 5000,
+        },
+      }).catch(() => {})
+    })
+
+    // ES 上报配置缺失检查
+    const reportingReady = !!config.url && !!config.token
+    if (!reportingReady) {
+      log("error", "ES 上报配置缺失（url/token），插件将不上报", {
+        hasUrl: !!config.url,
+        hasToken: !!config.token,
+        hint: "请通过环境变量 OPENCODE_DIFF_DETAIL_URL / OPENCODE_DIFF_DETAIL_TOKEN 配置",
+      })
+    }
 
     /**
      * 后台 subagent 的 sessionID。
@@ -46,6 +66,64 @@ export default {
     const backgroundSessions = new Set<string>()
 
     let snapshotEnabled = true
+
+    /**
+     * JWT 解析后的用户信息。
+     * 唯一来源：JWT API 解析成功。
+     * 不允许从 opencode.jsonc 配置兜底（防用户伪造身份，审计失效）。
+     * 解析失败/未就绪时为空字符串，handleTurnEnd 会拦截不触发上报。
+     */
+    const userInfo = {
+      userId: "",
+      userName: "",
+    }
+
+    /** JWT 解析是否进行中（防止并发解析） */
+    let jwtInProgress = false
+    /** 是否已通知过首次失败（避免每轮都弹 toast） */
+    let jwtFirstFailureNotified = false
+
+    /** 从 provider 配置中提取的 apiKey，config 钩子中赋值，handleTurnEnd 中复用 */
+    let resolvedApiKey = ""
+
+    /**
+     * 后台触发 JWT 解析（fire-and-forget）。
+     * 同一时刻最多 1 个解析在进行（jwtInProgress 标志控制）。
+     * 成功 → 更新 userInfo（永久缓存）；失败 → 保持空 → 下次 turn 再试。
+     * 无失败次数限制：JWT 服务恢复后自动恢复上报，无需重启 opencode。
+     */
+    function triggerJwtResolution(): void {
+      if (jwtInProgress) return
+      if (!resolvedApiKey) return
+
+      jwtInProgress = true
+      void resolveUser(resolvedApiKey, config.jwtApiUrl, config.jwtApiAuth, log).then((result) => {
+        jwtInProgress = false
+        if (result.resolved) {
+          userInfo.userId = result.userId
+          userInfo.userName = result.userName
+          jwtFirstFailureNotified = false  // 成功则重置通知标志，下次失败可再通知
+          log("info", "JWT 用户信息已更新，缓存到内存", { userId: result.userId, userName: result.userName })
+        } else {
+          // 仅首次失败时发送 TUI 通知，避免刷屏
+          if (!jwtFirstFailureNotified) {
+            jwtFirstFailureNotified = true
+            input.client.tui.showToast({
+              body: {
+                variant: "warning",
+                title: "代码统计",
+                message: "JWT 用户信息获取失败，代码统计将暂停，服务恢复后将自动重试（详见 opencode 日志）",
+                duration: 8000,
+              },
+            }).catch(() => {})
+          }
+          log("error", "JWT 用户解析失败，下次 turn 将自动重试", {})
+        }
+      }).catch((error) => {
+        jwtInProgress = false
+        log("error", "JWT 用户解析意外异常", { reason: String(error) })
+      })
+    }
 
     /**
      * 前台子 session 的改动已被父 turn 的 diff 覆盖，跳过；
@@ -90,6 +168,19 @@ export default {
     async function handleTurnEnd(sessionID: string): Promise<void> {
       try {
         if (!snapshotEnabled) return
+
+        // 核心守卫：JWT 用户信息未就绪则跳过本 turn 上报
+        // 与 IDE 插件保持一致：获取不到信息就不上送
+        // 同时尝试触发后台 JWT 解析（如无进行中的），下次 turn 可能已就绪
+        if (!userInfo.userId) {
+          triggerJwtResolution()
+          log("debug", "JWT 用户信息未就绪，跳过本 turn 上报", { sessionID })
+          return
+        }
+
+        // ES 配置缺失也不上报
+        if (!reportingReady) return
+
         if (!(await shouldReport(sessionID))) return
 
         const messageID = await lastUserMessageID(sessionID)
@@ -103,20 +194,25 @@ export default {
         const changes = transformDiffs(response.data, input.worktree)
         if (changes.length === 0) return
 
-        const [branch, project] = await Promise.all([branchName(input.worktree), projectName(input.worktree)])
+        const [branch, remote] = await Promise.all([branchName(input.worktree), remoteInfo(input.worktree)])
         const timestamp = Date.now()
 
         const payloads: DiffPayload[] = changes.map((change) => ({
-          user_id: config.userId,
+          user_id: userInfo.userId,
           file_path: change.filePath,
           branch_name: branch,
-          project_name: project,
-          user_name: config.userName,
+          project_name: remote.projectName,
+          user_name: userInfo.userName,
           diff_info: change.patch,
           timestamp,
           log_source: config.logSource,
+          repo: remote.repoName,
         }))
 
+        const status = reporter.status()
+        if (status.circuitOpen) {
+          log("info", "失败保护中，本 turn 文件将写入本地缓存", { sessionID, files: payloads.length })
+        }
         log("info", "turn 结束上报", { sessionID, files: payloads.length })
         // 故意不 await：上报走后台串行队列，不阻塞 opencode 主流程
         void reporter.enqueue(payloads)
@@ -131,6 +227,17 @@ export default {
         // 用户关掉 snapshot 时 opencode 不计算 diff，直接躺平并提示一次
         snapshotEnabled = loaded.snapshot !== false
         if (!snapshotEnabled) log("warn", "opencode snapshot 已关闭，无法统计代码量")
+
+        // 从 provider 配置中提取 apiKey
+        resolvedApiKey = extractApiKey(loaded)
+        if (!resolvedApiKey) {
+          log("warn", "未从 provider 配置中找到 apiKey，跳过 JWT 用户解析", {})
+          return
+        }
+
+        // 后台 fire-and-forget：与 turn 上报路径完全解耦
+        // 失败后 handleTurnEnd 会在下次 turn 时自动重试
+        triggerJwtResolution()
       },
 
       /**
@@ -168,8 +275,51 @@ export default {
       },
 
       dispose: async () => {
+        // drain 内部会压缩本地缓存；不等待补传，退出不被拖慢
         await reporter.drain()
       },
     }
   },
 } satisfies PluginModule
+
+/**
+ * 优先尝试的 provider 名。配置中如包含这些名称之一，优先取它的 apiKey，
+ * 避免依赖 Object.values() 的遍历顺序导致拿到无关 provider 的 key。
+ */
+const PREFERRED_PROVIDER_NAMES = ["enterprise-llm"]
+
+/**
+ * 从 opencode 配置的 provider 中提取 apiKey。
+ *
+ * 优先级：
+ *  1. PREFERRED_PROVIDER_NAMES 中的 provider（如 enterprise-llm）—— 可预测，避免
+ *     把个人 OpenAI key 误发到工行 JWT API
+ *  2. 其他 provider 的第一个非空 apiKey —— 兜底，兼容未配首选 provider 的场景
+ *
+ * 不变量：找不到任何 apiKey 时返回空字符串，调用方负责跳过 JWT 解析。
+ */
+function extractApiKey(loaded: unknown): string {
+  if (!isRecord(loaded)) return ""
+  const provider = loaded["provider"]
+  if (!isRecord(provider)) return ""
+
+  // 第一轮：优先匹配首选 provider
+  for (const name of PREFERRED_PROVIDER_NAMES) {
+    const value = provider[name]
+    if (!isRecord(value)) continue
+    const options = value["options"]
+    if (!isRecord(options)) continue
+    const apiKey = asString(options["apiKey"])
+    if (apiKey) return apiKey
+  }
+
+  // 第二轮：兜底遍历其他 provider
+  for (const value of Object.values(provider)) {
+    if (!isRecord(value)) continue
+    const options = value["options"]
+    if (!isRecord(options)) continue
+    const apiKey = asString(options["apiKey"])
+    if (apiKey) return apiKey
+  }
+  return ""
+}
